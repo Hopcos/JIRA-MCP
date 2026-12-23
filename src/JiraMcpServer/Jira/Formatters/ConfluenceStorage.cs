@@ -5,7 +5,7 @@ namespace JiraMcpServer.Jira.Formatters;
 
 /// <summary>
 /// Converts Markdown into Confluence "storage format" (XHTML with <c>ac:</c> macros), the
-/// representation the classic <c>/wiki/rest/api/content</c> endpoints accept for page bodies.
+/// representation the Confluence REST API (including v2 pages) accepts for page bodies.
 /// This is a deliberately small converter covering what an LLM typically writes: headings,
 /// paragraphs, (nested) bullet/numbered lists, fenced code blocks, blockquotes, tables,
 /// horizontal rules and inline bold/italic/strike/code/links. Anything else is escaped as text,

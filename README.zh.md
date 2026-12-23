@@ -18,6 +18,15 @@ Confluence 页面。
   `InvalidOperationException: The node already has a parent.` 的问题** —— 从工具 `fields` 参数解析出来的
   值仍挂在源 `JsonObject` 上，在重新挂到新建的请求体对象时失败。现在每个值在放入请求体之前都会先
   深拷贝（deep clone）。回归测试覆盖了这三条路径。
+- **Confluence 页面与空间迁移到 Cloud REST API v2（`/wiki/api/v2`）** —— Atlassian 已移除旧版
+  `GET /wiki/rest/api/content/{id}` 和 `GET /wiki/rest/api/space` 端点（返回 410），导致
+  `confluence_get_page`、`confluence_list_spaces`、`confluence_get_space` 和
+  `confluence_update_page` 失败。页面读取、空间读取以及页面创建/更新现已改用 v2；由于 v2 没有 CQL
+  搜索接口，CQL 搜索继续使用仍受支持的 v1 `/wiki/rest/api/content/search`。
+- **长 Confluence 页面正文现在可以完整读取** —— 默认 `body_text` 窗口从 60,000 字提高到 100,000 字，
+  `confluence_get_page` 新增 `body_offset` / `max_body_chars`（1–500,000）分页参数。响应包含
+  `body_text_total_chars`、`body_text_offset`、`body_text_returned_chars`、`body_text_truncated` 和
+  `body_text_next_offset`。`body_text` 是纯文本，会原样保留 `<bonusId>` 这类占位写法。
 
 ---
 
@@ -436,13 +445,20 @@ Claude 会自动调用 `jira_search_issues`。
 
 ### Confluence（6 个：4 个读、2 个写）
 
-读取使用 Confluence Cloud 经典 API（`/wiki/rest/api`），与 Jira 工具共用相同的服务端凭据、
-限流、重试和令牌脱敏。ADF 页面正文会被渲染为可读的纯文本；页面 URL 会被解析，因此粘贴一个
-`…/wiki/spaces/KEY/pages/12345/Title` 链接可以直接使用。
+页面与空间操作使用 Confluence Cloud REST API v2（`/wiki/api/v2`）；由于 v2 没有 CQL 搜索接口，
+CQL 搜索使用 v1 搜索端点（`/wiki/rest/api/content/search`）。所有请求与 Jira 工具共用相同的
+服务端凭据、限流、重试和令牌脱敏。ADF 页面正文会被渲染为可读的纯文本；页面 URL 会被解析，因此
+粘贴一个 `…/wiki/spaces/KEY/pages/12345/Title` 链接可以直接使用。
+
+`confluence_get_page` 返回的 `body_text` 是**纯文本** —— `<bonusId>`、`<reason>` 这类占位写法属于
+正文内容，会原样保留；不要对该字段做 HTML 标签清洗。`body_html` 仅作为 storage 格式回退（有 ADF
+时为空）。长页面默认最多返回 **100,000 字**；可使用 `body_offset` 和 `max_body_chars`（1–500,000）
+继续分页读取剩余内容。响应还会返回 `body_text_total_chars`、`body_text_offset`、
+`body_text_returned_chars`、`body_text_truncated` 和 `body_text_next_offset`。
 
 | 工具 | 说明 |
 |---|---|
-| `confluence_get_page` | 按 id、完整页面 URL 或标题获取页面；返回标题、空间、URL 和渲染后的正文文本 |
+| `confluence_get_page` | 按 id、完整页面 URL 或标题获取页面；返回标题、空间、URL 和纯文本正文（支持 `body_offset` / `max_body_chars` 分页，默认 100,000 字） |
 | `confluence_search` | 用 CQL 搜索页面/内容（如 `space = 'PE' AND text ~ 'bonus'`） |
 | `confluence_list_spaces` | 列出可访问的 Confluence 空间（key、名称、类型） |
 | `confluence_get_space` | 按 key 获取单个 Confluence 空间 |
@@ -536,7 +552,7 @@ src/JiraMcpServer/
 ├── Configuration/ConfigLoader.cs 分层配置 + 校验
 ├── Jira/
 │   ├── Client/JiraClient.cs      HTTP 客户端：限流 + 重试 + 分页
-│   ├── Client/ConfluenceClient.cs Confluence 经典 API 客户端（共享 Jira 管道）
+│   ├── Client/ConfluenceClient.cs Confluence v2 页面/空间 + v1 CQL 搜索（共享 Jira 管道）
 │   ├── Errors/JiraError.cs       错误层级
 │   ├── Formatters/Adf.cs         ADF <-> 文本
 │   ├── Formatters/ConfluenceAdf.cs Confluence ADF 渲染器（表格、面板、媒体）

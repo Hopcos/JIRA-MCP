@@ -6,29 +6,43 @@ using JiraMcpServer.Jira.Client;
 
 namespace JiraMcpServer.Tests;
 
-/// <summary>Drives <see cref="ConfluenceClient"/> writes with a scripted handler and asserts the requests sent.</summary>
+/// <summary>Drives <see cref="ConfluenceClient"/> v2 writes with a scripted handler and asserts the requests sent.</summary>
 public class ConfluenceClientWriteTests
 {
     [Fact]
     public async Task CreatePage_PostsStorageBodyWithSpaceAndParent()
     {
-        var (client, handler) = CreateClient(_ => Json("""
-            {"id":"123","title":"T","space":{"key":"PE"},"version":{"number":1},
-             "_links":{"base":"https://example.com/wiki","webui":"/spaces/PE/pages/123/T"}}
-            """));
+        var (client, handler) = CreateClient(req => (req.Method, req.RequestUri!.AbsolutePath) switch
+        {
+            (var m, "/wiki/api/v2/spaces") when m == HttpMethod.Get => Json("""
+                {"results":[{"id":"777","key":"PE","name":"PE","type":"global"}]}
+                """),
+            (var m, "/wiki/api/v2/pages") when m == HttpMethod.Post => Json("""
+                {"id":"123","title":"T","spaceId":"777","version":{"number":1},
+                 "_links":{"base":"https://example.com/wiki","webui":"/spaces/PE/pages/123/T"}}
+                """),
+            _ => NotFound(),
+        });
 
         var result = await client.CreatePageAsync("PE", "T", "<p>hi</p>", parentId: "99");
 
-        var req = Assert.Single(handler.Requests);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(HttpMethod.Get, handler.Requests[0].Method);
+        Assert.Equal("/wiki/api/v2/spaces?keys=PE&limit=1", handler.Requests[0].Path);
+
+        var req = handler.Requests[1];
         Assert.Equal(HttpMethod.Post, req.Method);
-        Assert.Equal("/wiki/rest/api/content", req.Path);
+        Assert.Equal("/wiki/api/v2/pages", req.Path);
         var body = JsonNode.Parse(req.Body!)!.AsObject();
-        Assert.Equal("page", body["type"]!.GetValue<string>());
+        Assert.Equal("777", body["spaceId"]!.GetValue<string>());
+        Assert.Equal("current", body["status"]!.GetValue<string>());
         Assert.Equal("T", body["title"]!.GetValue<string>());
-        Assert.Equal("PE", body["space"]!["key"]!.GetValue<string>());
-        Assert.Equal("99", body["ancestors"]![0]!["id"]!.GetValue<string>());
-        Assert.Equal("<p>hi</p>", body["body"]!["storage"]!["value"]!.GetValue<string>());
-        Assert.Equal("storage", body["body"]!["storage"]!["representation"]!.GetValue<string>());
+        Assert.Equal("99", body["parentId"]!.GetValue<string>());
+        Assert.Equal("<p>hi</p>", body["body"]!["value"]!.GetValue<string>());
+        Assert.Equal("storage", body["body"]!["representation"]!.GetValue<string>());
+        Assert.False(body.ContainsKey("type"));
+        Assert.False(body.ContainsKey("space"));
+        Assert.False(body.ContainsKey("ancestors"));
 
         Assert.Equal("123", result["id"]!.GetValue<string>());
         Assert.Equal("PE", result["spaceKey"]!.GetValue<string>());
@@ -37,39 +51,63 @@ public class ConfluenceClientWriteTests
     }
 
     [Fact]
-    public async Task CreatePage_OmitsAncestorsWhenNoParent()
+    public async Task CreatePage_OmitsParentWhenNoParent()
     {
-        var (client, handler) = CreateClient(_ => Json("""{"id":"1","title":"T"}"""));
+        var (client, handler) = CreateClient(req => (req.Method, req.RequestUri!.AbsolutePath) switch
+        {
+            (var m, "/wiki/api/v2/spaces") when m == HttpMethod.Get => Json("""
+                {"results":[{"id":"777","key":"PE","name":"PE","type":"global"}]}
+                """),
+            (var m, "/wiki/api/v2/pages") when m == HttpMethod.Post => Json("""
+                {"id":"1","title":"T","spaceId":"777","version":{"number":1}}
+                """),
+            _ => NotFound(),
+        });
 
         var result = await client.CreatePageAsync("PE", "T", "");
 
-        var body = JsonNode.Parse(handler.Requests[0].Body!)!.AsObject();
-        Assert.False(body.ContainsKey("ancestors"));
+        var body = JsonNode.Parse(handler.Requests[1].Body!)!.AsObject();
+        Assert.False(body.ContainsKey("parentId"));
         Assert.Equal("PE", result["spaceKey"]!.GetValue<string>()); // falls back to the requested space
     }
 
     [Fact]
     public async Task UpdatePage_ReadsVersionThenPutsNextVersionAndKeepsTitle()
     {
-        var (client, handler) = CreateClient(req => req.Method == HttpMethod.Get
-            ? Json("""{"id":"123","type":"page","title":"Old title","space":{"key":"PE"},"version":{"number":7},"body":{"storage":{"value":"<p>old</p>"}}}""")
-            : Json("""{"id":"123","title":"Old title","space":{"key":"PE"},"version":{"number":8}}"""));
+        var (client, handler) = CreateClient(req => (req.Method, req.RequestUri!.AbsolutePath) switch
+        {
+            (var m, "/wiki/api/v2/pages/123") when m == HttpMethod.Get => Json("""
+                {"id":"123","status":"current","title":"Old title","spaceId":"777","version":{"number":7},
+                 "body":{"storage":{"representation":"storage","value":"<p>old</p>"}},
+                 "_links":{"base":"https://example.com/wiki","webui":"/spaces/PE/pages/123/T"}}
+                """),
+            (var m, "/wiki/api/v2/pages/123") when m == HttpMethod.Put => Json("""
+                {"id":"123","title":"Old title","spaceId":"777","version":{"number":8},
+                 "_links":{"base":"https://example.com/wiki","webui":"/spaces/PE/pages/123/T"}}
+                """),
+            _ => NotFound(),
+        });
 
         var result = await client.UpdatePageAsync("123", "<p>new</p>", versionMessage: "via MCP");
 
         Assert.Equal(2, handler.Requests.Count);
         Assert.Equal(HttpMethod.Get, handler.Requests[0].Method);
-        Assert.Contains("expand=body.storage%2Cversion%2Cspace", handler.Requests[0].Path);
+        Assert.Equal("/wiki/api/v2/pages/123?body-format=storage", handler.Requests[0].Path);
 
         var put = handler.Requests[1];
         Assert.Equal(HttpMethod.Put, put.Method);
-        Assert.Equal("/wiki/rest/api/content/123", put.Path);
+        Assert.Equal("/wiki/api/v2/pages/123", put.Path);
         var body = JsonNode.Parse(put.Body!)!.AsObject();
+        Assert.Equal("123", body["id"]!.GetValue<string>());
+        Assert.Equal("current", body["status"]!.GetValue<string>());
+        Assert.Equal("777", body["spaceId"]!.GetValue<string>());
         Assert.Equal("Old title", body["title"]!.GetValue<string>());
         Assert.Equal(8, body["version"]!["number"]!.GetValue<long>());
         Assert.Equal("via MCP", body["version"]!["message"]!.GetValue<string>());
-        Assert.Equal("<p>new</p>", body["body"]!["storage"]!["value"]!.GetValue<string>());
+        Assert.Equal("<p>new</p>", body["body"]!["value"]!.GetValue<string>());
+        Assert.Equal("storage", body["body"]!["representation"]!.GetValue<string>());
 
+        Assert.Equal("PE", result["spaceKey"]!.GetValue<string>());
         Assert.Equal(7, result["previousVersion"]!.GetValue<long>());
         Assert.Equal(8, result["versionNumber"]!.GetValue<long>());
         Assert.Equal("replace", result["mode"]!.GetValue<string>());
@@ -78,15 +116,24 @@ public class ConfluenceClientWriteTests
     [Fact]
     public async Task UpdatePage_AppendKeepsExistingBodyAndNewTitleWins()
     {
-        var (client, handler) = CreateClient(req => req.Method == HttpMethod.Get
-            ? Json("""{"id":"5","type":"page","title":"Old","version":{"number":1},"body":{"storage":{"value":"<p>old</p>"}}}""")
-            : Json("""{"id":"5","title":"New","version":{"number":2}}"""));
+        var (client, handler) = CreateClient(req => (req.Method, req.RequestUri!.AbsolutePath) switch
+        {
+            (var m, "/wiki/api/v2/pages/5") when m == HttpMethod.Get => Json("""
+                {"id":"5","status":"current","title":"Old","spaceId":"777","version":{"number":1},
+                 "body":{"storage":{"representation":"storage","value":"<p>old</p>"}},
+                 "_links":{"webui":"/spaces/PE/pages/5/Old"}}
+                """),
+            (var m, "/wiki/api/v2/pages/5") when m == HttpMethod.Put => Json("""
+                {"id":"5","title":"New","spaceId":"777","version":{"number":2}}
+                """),
+            _ => NotFound(),
+        });
 
         var result = await client.UpdatePageAsync("5", "<p>more</p>", title: "New", append: true);
 
         var body = JsonNode.Parse(handler.Requests[1].Body!)!.AsObject();
         Assert.Equal("New", body["title"]!.GetValue<string>());
-        Assert.Equal("<p>old</p><p>more</p>", body["body"]!["storage"]!["value"]!.GetValue<string>());
+        Assert.Equal("<p>old</p><p>more</p>", body["body"]!["value"]!.GetValue<string>());
         Assert.False(body["version"]!.AsObject().ContainsKey("message"));
         Assert.Equal("append", result["mode"]!.GetValue<string>());
     }
@@ -94,10 +141,7 @@ public class ConfluenceClientWriteTests
     [Fact]
     public async Task UpdatePage_NotFoundSurfacesAndNoPutIsSent()
     {
-        var (client, handler) = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.NotFound)
-        {
-            Content = new StringContent("""{"message":"No content found"}""", Encoding.UTF8, "application/json"),
-        });
+        var (client, handler) = CreateClient(_ => NotFound());
 
         await Assert.ThrowsAnyAsync<Exception>(() => client.UpdatePageAsync("404", "<p>x</p>"));
         Assert.Single(handler.Requests);
@@ -105,6 +149,9 @@ public class ConfluenceClientWriteTests
 
     private static HttpResponseMessage Json(string json) =>
         new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private static HttpResponseMessage NotFound() =>
+        new(HttpStatusCode.NotFound) { Content = new StringContent("""{"message":"No content found"}""", Encoding.UTF8, "application/json") };
 
     private static (ConfluenceClient Client, ScriptedHandler Handler) CreateClient(Func<HttpRequestMessage, HttpResponseMessage> respond)
     {

@@ -19,6 +19,18 @@ can read and write Jira issues and read, create, and update Confluence pages dir
   `fields` argument were still attached to their source `JsonObject` and failed when re-parented into
   a freshly built request body. Each value is now deep-cloned before it is placed into the request
   body. Regression tests cover all three paths.
+- **Migrated Confluence pages and spaces to the Cloud REST API v2 (`/wiki/api/v2`)** — Atlassian
+  removed the legacy `GET /wiki/rest/api/content/{id}` and `GET /wiki/rest/api/space` endpoints with
+  HTTP 410, which broke `confluence_get_page`, `confluence_list_spaces`, `confluence_get_space`, and
+  `confluence_update_page`. Page reads, space reads, and page create/update now use v2; CQL search
+  remains on the still-supported v1 `/wiki/rest/api/content/search` endpoint because v2 has no CQL
+  search API.
+- **Long Confluence page bodies can now be read in full** — the default `body_text` window is raised
+  from 60,000 to 100,000 chars, and `confluence_get_page` accepts `body_offset` / `max_body_chars`
+  (1–500,000) for paging longer pages. Responses include `body_text_total_chars`,
+  `body_text_offset`, `body_text_returned_chars`, `body_text_truncated`, and
+  `body_text_next_offset`. `body_text` is plain text and preserves literal placeholders such as
+  `<bonusId>`.
 
 ---
 
@@ -440,14 +452,22 @@ clients via the MCP `inputSchema`.
 
 ### Confluence (6: 4 read, 2 write)
 
-Reads use the Confluence Cloud classic API (`/wiki/rest/api`) with the same server-side
-credentials, rate limiting, retry, and token masking as the Jira tools. ADF page bodies are
-rendered to readable plain text; page URLs are parsed so a pasted
+Page and space operations use the Confluence Cloud REST API v2 (`/wiki/api/v2`); CQL search uses
+the v1 search endpoint (`/wiki/rest/api/content/search`), since v2 has no CQL search API. All
+requests share the same server-side credentials, rate limiting, retry, and token masking as the
+Jira tools. ADF page bodies are rendered to readable plain text; page URLs are parsed so a pasted
 `…/wiki/spaces/KEY/pages/12345/Title` link works directly.
+
+`confluence_get_page` returns `body_text` as **plain text** — literal placeholders such as
+`<bonusId>` or `<reason>` are content and are preserved verbatim; do not HTML-strip this field.
+`body_html` is only a storage-format fallback (empty when ADF is available). Long pages return up
+to **100,000 chars** by default; use `body_offset` and `max_body_chars` (1–500,000) to page through
+the rest. The response also includes `body_text_total_chars`, `body_text_offset`,
+`body_text_returned_chars`, `body_text_truncated`, and `body_text_next_offset`.
 
 | Tool | Description |
 |---|---|
-| `confluence_get_page` | fetch a page by id, full page URL, or title; returns title, space, URL, and rendered body text |
+| `confluence_get_page` | fetch a page by id, full page URL, or title; returns title, space, URL, and plain-text body (paginated via `body_offset` / `max_body_chars`, default 100,000 chars) |
 | `confluence_search` | search pages/content with CQL (e.g. `space = 'PE' AND text ~ 'bonus'`) |
 | `confluence_list_spaces` | list accessible Confluence spaces (key, name, type) |
 | `confluence_get_space` | fetch a single Confluence space by key |
@@ -550,7 +570,7 @@ src/JiraMcpServer/
 ├── Configuration/ConfigLoader.cs layered config + validation
 ├── Jira/
 │   ├── Client/JiraClient.cs      HTTP client: rate-limit + retry + paging
-│   ├── Client/ConfluenceClient.cs Confluence classic API client (shares Jira pipeline)
+│   ├── Client/ConfluenceClient.cs Confluence v2 pages/spaces + v1 CQL search (shares Jira pipeline)
 │   ├── Errors/JiraError.cs       error hierarchy
 │   ├── Formatters/Adf.cs         ADF <-> text
 │   ├── Formatters/ConfluenceAdf.cs Confluence ADF renderer (tables, panels, media)

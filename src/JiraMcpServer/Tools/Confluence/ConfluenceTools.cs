@@ -25,15 +25,27 @@ public sealed class ConfluenceTools(JiraToolContext ctx)
     private ConfluenceClient Confluence => _ctx.Confluence;
 
     [McpServerTool(Name = "confluence_get_page", Title = "Get a Confluence page")]
-    [Description("Fetch a Confluence page by its page id, a full wiki page URL (e.g. https://your-domain.atlassian.net/wiki/spaces/KEY/pages/12345/Title), or a title query. Recreates the page URL for the configured base_url when given a bare id.")]
+    [Description("Fetch a Confluence page by its page id, a full wiki page URL (e.g. https://your-domain.atlassian.net/wiki/spaces/KEY/pages/12345/Title), or a title query. Recreates the page URL for the configured base_url when given a bare id. body_text is plain text: use it verbatim (do not strip HTML-like placeholders such as <bonusId>). Long bodies return up to 100,000 chars by default; page them with body_offset/max_body_chars using body_text_truncated and body_text_next_offset.")]
     public async Task<CallToolResult> GetPageAsync(
         [Description("Confluence page id (numeric), a full page URL, or a title to search by prefix")] string pageIdOrUrl,
         [Description("When true, interpret the input as a title to search for (requires space_key)")] bool searchByTitle = false,
         [Description("Space key (e.g. PE) to scope a title search, or to build the page URL when only an id is given")] string? spaceKey = null,
+        [Description("Character offset into body_text for paging long pages (default 0)")] int bodyOffset = 0,
+        [Description("Maximum body_text characters to return (1-500000, default 100000)")] int maxBodyChars = ConfluenceClient.DefaultBodyChars,
         CancellationToken cancellationToken = default)
     {
         try
         {
+            if (bodyOffset < 0)
+            {
+                return ToolResult.ErrorResult(new JiraValidationError("body_offset must be >= 0", statusCode: 400));
+            }
+
+            if (maxBodyChars <= 0)
+            {
+                return ToolResult.ErrorResult(new JiraValidationError("max_body_chars must be > 0", statusCode: 400));
+            }
+
             var raw = pageIdOrUrl.Trim();
             if (raw.Length == 0)
             {
@@ -102,14 +114,14 @@ public sealed class ConfluenceTools(JiraToolContext ctx)
                 }, "page");
             }
 
-            var (data, hasBody) = await Confluence.GetPageAsync(pageId, cancellationToken);
+            var (data, hasBody) = await Confluence.GetPageAsync(pageId, bodyOffset, maxBodyChars, cancellationToken);
             if (data is null)
             {
                 throw new JiraNotFoundError($"Confluence page {pageId} was not found or could not be parsed", statusCode: 404);
             }
 
             // Default the space key and reconstruct the canonical URL when Confluence did not
-            // return one (the classic API does not always populate _links on the single fetch).
+            // return one (for example when a page payload lacks _links).
             if (string.IsNullOrEmpty(ToolPayload.GetString(data, "url")))
             {
                 var space = parsedSpace ?? ConfluenceUrl.NormalizeSpaceKey(spaceKey);
